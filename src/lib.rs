@@ -782,6 +782,17 @@ mod test {
         let args = quote!(u32, order = Msb);
         let params = syn::parse2::<Params>(args).unwrap();
         assert!(params.bits == u32::BITS as usize && params.order == Order::Msb);
+
+        // trailing commas
+        let args = quote!(u32,);
+        let params = syn::parse2::<Params>(args).unwrap();
+        assert_eq!(params.bits, u32::BITS as usize);
+
+        let args = quote!(u32, order = Msb, debug = false,);
+        let params = syn::parse2::<Params>(args).unwrap();
+        assert!(params.order == Order::Msb && matches!(params.debug, Enable::No));
+
+        assert!(syn::parse2::<Params>(quote!(u32,,)).is_err());
     }
 
     #[test]
@@ -831,6 +842,20 @@ mod test {
         assert!(attr.into.is_some());
         assert!(attr.from.is_some());
         assert_eq!(attr.access, Some(Access::None));
+
+        // trailing commas
+        let attr = syn::parse2::<BitsAttr>(quote!(8,)).unwrap();
+        assert_eq!(attr.bits, Some(8));
+
+        let attr = syn::parse2::<BitsAttr>(quote!(8, default = 1, access = RO,)).unwrap();
+        assert_eq!(attr.bits, Some(8));
+        assert!(attr.default.is_some());
+        assert_eq!(attr.access, Some(Access::ReadOnly));
+
+        let attr = syn::parse2::<BitsAttr>(quote!(access = WO,)).unwrap();
+        assert_eq!(attr.access, Some(Access::WriteOnly));
+
+        assert!(syn::parse2::<BitsAttr>(quote!(8,,)).is_err());
     }
 
     #[test]

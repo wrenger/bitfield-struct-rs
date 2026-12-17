@@ -797,3 +797,27 @@ fn generic_where_clause() {
     let _ = format!("{:?}", v);
     let _ = MyBitfield::<2>::default();
 }
+
+#[test]
+fn trailing_commas() {
+    use endian_num::be16;
+
+    // see #74
+    #[bitfield(
+        u16,
+        order = Msb,
+        repr = be16,
+        from = be16::from_ne,
+        into = be16::to_ne,
+    )]
+    struct Header {
+        #[bits(4, default = 0xa)]
+        version: u8,
+        #[bits(12, access = RW,)]
+        len: u16,
+    }
+
+    let h = Header::new().with_len(0x123);
+    assert_eq!(h.version(), 0xa);
+    assert_eq!(h.into_bits().to_ne(), 0xa123);
+}

@@ -56,6 +56,10 @@ impl Parse for Params {
 
         // try parse additional args
         while <Token![,]>::parse(input).is_ok() {
+            // allow trailing comma
+            if input.is_empty() {
+                break;
+            }
             let ident = Ident::parse(input)?;
             <Token![=]>::parse(input)?;
             match ident.to_string().as_str() {
@@ -146,27 +150,23 @@ impl Parse for BitsAttr {
                 <Token![,]>::parse(input)?;
             }
         }
-        // parse remainder
-        if !input.is_empty() {
-            loop {
-                let ident = syn::Ident::parse(input)?;
+        // parse remainder (trailing comma allowed)
+        while !input.is_empty() {
+            let ident = syn::Ident::parse(input)?;
 
-                <Token![=]>::parse(input)?;
+            <Token![=]>::parse(input)?;
 
-                if ident == "default" {
-                    attr.default = Some(input.parse()?);
-                } else if ident == "into" {
-                    attr.into = Some(input.parse()?);
-                } else if ident == "from" {
-                    attr.from = Some(input.parse()?);
-                } else if ident == "access" {
-                    attr.access = Some(input.parse()?);
-                }
+            if ident == "default" {
+                attr.default = Some(input.parse()?);
+            } else if ident == "into" {
+                attr.into = Some(input.parse()?);
+            } else if ident == "from" {
+                attr.from = Some(input.parse()?);
+            } else if ident == "access" {
+                attr.access = Some(input.parse()?);
+            }
 
-                if input.is_empty() {
-                    break;
-                }
-
+            if !input.is_empty() {
                 <Token![,]>::parse(input)?;
             }
         }
