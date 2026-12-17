@@ -474,8 +474,8 @@ impl ToTokens for Member {
             .collect();
 
         tokens.extend(quote! {
-            const #bits_ident: usize = #bits;
-            const #offset_ident: usize = #offset;
+            #vis const #bits_ident: usize = #bits;
+            #vis const #offset_ident: usize = #offset;
         });
 
         if !from.is_empty() {
