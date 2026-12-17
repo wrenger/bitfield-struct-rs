@@ -33,7 +33,14 @@ impl Parse for Params {
         };
         let (class, bits) = type_info(&ty);
         if class != TypeClass::UInt {
-            return Err(s_err(input.span(), "unsupported type"));
+            return Err(s_err(ty.span(), "unsupported type"));
+        }
+        if bits == 0 {
+            // usize/isize have architecture dependent sizes
+            return Err(s_err(
+                ty.span(),
+                "usize and isize are not supported, use a fixed-size integer (u8, u16, u32, u64, u128)",
+            ));
         }
 
         let mut ret = Params {
@@ -164,6 +171,8 @@ impl Parse for BitsAttr {
                 attr.from = Some(input.parse()?);
             } else if ident == "access" {
                 attr.access = Some(input.parse()?);
+            } else {
+                return Err(syn::Error::new(ident.span(), "unknown argument"));
             }
 
             if !input.is_empty() {

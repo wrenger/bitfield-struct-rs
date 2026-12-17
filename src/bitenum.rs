@@ -87,12 +87,13 @@ pub fn bitenum_inner(args: TokenStream, input: TokenStream) -> syn::Result<Token
     });
 
     let match_cases = variants.iter().map(|v| VariantMatch {
-        variant: &v,
+        variant: v,
         repr: &repr,
     });
 
     let mut impls = TokenStream::new();
     if let Some(cfg) = params.from.cfg() {
+        let cfg = cfg.map(|cfg| quote!(#[cfg(#cfg)]));
         impls.extend(quote! {
             /// Convert from bits.
             #cfg
@@ -105,6 +106,7 @@ pub fn bitenum_inner(args: TokenStream, input: TokenStream) -> syn::Result<Token
         });
     }
     if let Some(cfg) = params.into.cfg() {
+        let cfg = cfg.map(|cfg| quote!(#[cfg(#cfg)]));
         impls.extend(quote! {
             /// Convert into bits.
             #cfg
@@ -114,6 +116,7 @@ pub fn bitenum_inner(args: TokenStream, input: TokenStream) -> syn::Result<Token
         });
     }
     if let Some(cfg) = params.all.cfg() {
+        let cfg = cfg.map(|cfg| quote!(#[cfg(#cfg)]));
         impls.extend(quote! {
             /// Returns an array of all enum variants.
             #cfg

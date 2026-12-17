@@ -821,3 +821,207 @@ fn trailing_commas() {
     assert_eq!(h.version(), 0xa);
     assert_eq!(h.into_bits().to_ne(), 0xa123);
 }
+
+#[test]
+fn checked_wide_field_type() {
+    // field type is wider than the bitfield type
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(4)]
+        a: u32,
+        #[bits(4)]
+        __: u8,
+    }
+
+    let mut v = MyBitfield::new();
+    // would be truncated to 0 if narrowed before the bounds check
+    assert!(v.set_a_checked(0x100).is_err());
+    assert!(v.set_a_checked(0x10).is_err());
+    assert!(v.set_a_checked(0xf).is_ok());
+    assert_eq!(v.a(), 0xf);
+    assert!(v.with_a_checked(u32::MAX).is_err());
+}
+
+#[test]
+#[should_panic(expected = "value out of bounds")]
+fn wide_field_type_out_of_bounds() {
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(4)]
+        a: u32,
+        #[bits(4)]
+        __: u8,
+    }
+    let _ = MyBitfield::new().with_a(0x100);
+}
+
+#[test]
+fn write_only_no_getter() {
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(4, access = WO, default = 3)]
+        write_only: u8,
+        #[bits(4)]
+        read_write: u8,
+    }
+
+    let v = MyBitfield::new().with_write_only(5).with_read_write(1);
+    assert_eq!(v.into_bits(), 0x15);
+    // write-only fields are not readable, thus not part of debug
+    assert_eq!(format!("{v:?}"), "MyBitfield { read_write: 1 }");
+    assert_eq!(MyBitfield::new().into_bits(), 0x03);
+}
+
+#[test]
+fn signed_one_bit() {
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(1)]
+        a: i8,
+        #[bits(7)]
+        __: u8,
+    }
+
+    let v = MyBitfield::new().with_a(-1);
+    assert_eq!(v.a(), -1);
+    assert_eq!(v.into_bits(), 1);
+    assert_eq!(MyBitfield::new().with_a(0).a(), 0);
+    assert!(MyBitfield::new().with_a_checked(1).is_err());
+    assert!(MyBitfield::new().with_a_checked(-2).is_err());
+}
+
+#[test]
+#[should_panic(expected = "value out of bounds [-1, 0]")]
+fn signed_one_bit_out_of_bounds() {
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(1)]
+        a: i8,
+        #[bits(7)]
+        __: u8,
+    }
+    let _ = MyBitfield::new().with_a(1);
+}
+
+#[test]
+fn bitenum_cfg_params() {
+    #[bitenum(from = cfg(all()), into = cfg(all()), all = cfg(all()))]
+    #[derive(PartialEq, Eq, Debug)]
+    #[repr(u8)]
+    enum MyEnum {
+        #[fallback]
+        A = 0,
+        B = 1,
+    }
+    assert_eq!(MyEnum::from_bits(1), MyEnum::B);
+    assert_eq!(MyEnum::B.into_bits(), 1);
+    assert_eq!(MyEnum::all(), [MyEnum::A, MyEnum::B]);
+
+    #[bitenum(from = cfg(any()), into = cfg(any()))]
+    #[repr(u8)]
+    #[allow(dead_code)]
+    enum Disabled {
+        #[fallback]
+        A = 0,
+    }
+}
+
+#[test]
+fn const_generic_default() {
+    #[bitfield(u8)]
+    struct MyBitfield<const N: usize = 3> {
+        a: u8,
+    }
+    impl<const N: usize> MyBitfield<N> {
+        const fn n(&self) -> usize {
+            N
+        }
+    }
+
+    // default generic argument can be omitted
+    let v: MyBitfield = MyBitfield::new().with_a(N_TEST);
+    assert_eq!(v.n(), 3);
+    assert_eq!(v.a(), N_TEST);
+    assert_eq!(MyBitfield::<5>::new().n(), 5);
+
+    const N_TEST: u8 = 7;
+}
+
+#[test]
+fn read_only_custom_type() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Custom(u8);
+    impl Custom {
+        const fn into_bits(self) -> u8 {
+            self.0
+        }
+        const fn from_bits(v: u8) -> Self {
+            Self(v)
+        }
+    }
+
+    #[bitfield(u16)]
+    struct MyBitfield {
+        /// custom (non-primitive) type without explicit default
+        #[bits(4, access = RO)]
+        a: Custom,
+        /// custom type with explicit default
+        #[bits(4, access = RO, default = Custom(0xa))]
+        b: Custom,
+        /// signed with a negative default
+        #[bits(4, access = RO, default = -2)]
+        c: i8,
+        #[bits(1, access = RO, default = true)]
+        d: bool,
+        #[bits(3)]
+        __: u8,
+    }
+
+    let v = MyBitfield::new();
+    assert_eq!(v.a(), Custom(0));
+    assert_eq!(v.b(), Custom(0xa));
+    assert_eq!(v.c(), -2);
+    assert!(v.d());
+    assert_eq!(v.into_bits(), 0x1ea0);
+    assert_eq!(MyBitfield::default().into_bits(), 0x1ea0);
+}
+
+#[test]
+#[should_panic(expected = "value out of bounds [0, 15]")]
+fn read_only_default_out_of_bounds() {
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(4, access = RO, default = 0x10)]
+        a: u8,
+        #[bits(4)]
+        __: u8,
+    }
+    let _ = MyBitfield::new();
+}
+
+#[test]
+#[should_panic(expected = "value out of bounds [-8, 7]")]
+fn read_only_signed_default_out_of_bounds() {
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(4, access = RO, default = -9)]
+        a: i8,
+        #[bits(4)]
+        __: u8,
+    }
+    let _ = MyBitfield::new();
+}
+
+#[test]
+fn debug_raw_ident() {
+    #[bitfield(u8)]
+    struct MyBitfield {
+        #[bits(4)]
+        r#type: u8,
+        #[bits(4)]
+        r#match: u8,
+    }
+
+    let v = MyBitfield::new().with_type(1).with_match(2);
+    assert_eq!(format!("{v:?}"), "MyBitfield { type: 1, match: 2 }");
+}

@@ -69,8 +69,8 @@ pub fn bitfield(args: pc::TokenStream, input: pc::TokenStream) -> pc::TokenStrea
 /// - `all`: Enable/disable the `all` function generation.
 ///
 /// > For `into`, `from`, and `all`, you can either use booleans
-/// > (`#[bitfield(u8, debug = false)]`) or cfg attributes
-/// > (`#[bitfield(u8, debug = cfg(test))]`) to enable/disable them.
+/// > (`#[bitenum(all = false)]`) or cfg attributes
+/// > (`#[bitenum(all = cfg(test))]`) to enable/disable them.
 ///
 /// # Examples
 ///
@@ -136,6 +136,8 @@ fn bitfield_inner(args: TokenStream, input: TokenStream) -> syn::Result<TokenStr
         ));
     }
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    // keep defaults of const generics for the struct definition
+    let generics = &input.generics;
 
     let attrs: TokenStream = input.attrs.iter().map(ToTokens::to_token_stream).collect();
     let derive = match clone {
@@ -246,7 +248,7 @@ fn bitfield_inner(args: TokenStream, input: TokenStream) -> syn::Result<TokenStr
         #attrs
         #derive
         #[repr(transparent)]
-        #vis struct #name #impl_generics (#repr) #where_clause;
+        #vis struct #name #generics (#repr) #where_clause;
 
         #[allow(unused_comparisons)]
         #[allow(clippy::unnecessary_cast)]
@@ -289,6 +291,8 @@ struct Member {
     repr_into: Option<syn::Path>,
     repr_from: Option<syn::Path>,
     default: TokenStream,
+    /// Conversion of the default value for fields without a setter (read-only)
+    default_into: TokenStream,
     inner: Option<MemberInner>,
 }
 
@@ -335,6 +339,14 @@ impl Member {
 
         let ignore = ignore || access == Access::None;
 
+        // overflow check
+        if offset + bits > base_bits {
+            return Err(s_err(
+                ty.span(),
+                "The sum of the members overflows the type size",
+            ));
+        };
+
         // compute the offset
         let offset = if order == Order::Lsb {
             offset
@@ -343,30 +355,32 @@ impl Member {
         };
 
         if bits > 0 && !ignore {
-            // overflow check
-            if offset + bits > base_bits {
-                return Err(s_err(
-                    ty.span(),
-                    "The sum of the members overflows the type size",
-                ));
-            };
-
-            // clear conversion expr if not needed
-            let (from, into) = match access {
-                Access::ReadWrite => (from, into),
-                Access::ReadOnly => (from, quote!()),
-                Access::WriteOnly => (from, into),
-                Access::None => (quote!(), quote!()),
+            // Read-only fields have no setter, but an explicit default still has
+            // to be converted into bits. Without a default, they are zero initialized,
+            // so that types with only `from` (no `into`) are supported.
+            let default_into = if access == Access::ReadOnly && !default.is_empty() {
+                into.clone()
+            } else {
+                quote!()
             };
 
             // auto-conversion from zero
+            // (before clearing `from`, so that write-only fields can use it)
             if default.is_empty() {
-                if !from.is_empty() {
+                if !from.is_empty() && access != Access::ReadOnly {
                     default = quote!({ let this = 0; #from });
                 } else {
                     default = quote!(0);
                 }
             }
+
+            // clear conversion expr if not needed
+            let (from, into) = match access {
+                Access::ReadWrite => (from, into),
+                Access::ReadOnly => (from, quote!()),
+                Access::WriteOnly => (quote!(), into),
+                Access::None => (quote!(), quote!()),
+            };
 
             // remove our attribute
             attrs.retain(|a| !a.path().is_ident("bits"));
@@ -378,6 +392,7 @@ impl Member {
                 repr_into,
                 repr_from,
                 default,
+                default_into,
                 inner: Some(MemberInner {
                     ident,
                     ty,
@@ -399,6 +414,7 @@ impl Member {
                 repr_into,
                 repr_from,
                 default,
+                default_into: quote!(),
                 inner: None,
             })
         }
@@ -407,21 +423,40 @@ impl Member {
     fn default(&self) -> TokenStream {
         let default = &self.default;
 
-        if let Some(inner) = &self.inner {
-            if !inner.into.is_empty() {
-                let ident = &inner.ident;
-                let with_ident = format_ident!("with_{}", ident);
-                return quote!(this = this.#with_ident(#default););
-            }
-        }
-
-        // fallback when there is no setter
         let offset = self.offset;
         let base_ty = &self.base_ty;
         let repr_into = &self.repr_into;
         let repr_from = &self.repr_from;
         let bits = self.bits as u32;
 
+        if let Some(inner) = &self.inner {
+            if !inner.into.is_empty() {
+                let ident = &inner.ident;
+                let with_ident = format_ident!("with_{}", ident);
+                return quote!(this = this.#with_ident(#default););
+            }
+
+            // no setter (read-only), convert and bounds check like the setter would
+            if !self.default_into.is_empty() {
+                let into = &self.default_into;
+                let ty = &inner.ty;
+                let bounds_error = bounds_error(ty, self.bits);
+                return quote! {
+                    let value = {
+                        // typed like the setter argument
+                        let this: #ty = #default;
+                        (#into) as u128
+                    };
+                    let mask = #base_ty::MAX >> (#base_ty::BITS - #bits);
+                    if value > mask as u128 {
+                        panic!(#bounds_error)
+                    }
+                    this.0 = #repr_from(#repr_into(this.0) | ((value as #base_ty) & mask) << #offset);
+                };
+            }
+        }
+
+        // fallback for padding
         quote! {
             let mask = #base_ty::MAX >> (#base_ty::BITS - #bits);
             this.0 = #repr_from(#repr_into(this.0) | (((#default as #base_ty) & mask) << #offset));
@@ -438,6 +473,7 @@ impl ToTokens for Member {
             repr_into,
             repr_from,
             default: _,
+            default_into: _,
             inner:
                 Some(MemberInner {
                     ident,
@@ -467,11 +503,7 @@ impl ToTokens for Member {
 
         let location = format!("\n\nBits: {offset}..{}", offset + bits);
 
-        let doc: TokenStream = attrs
-            .iter()
-            .filter(|a| !a.path().is_ident("bits"))
-            .map(ToTokens::to_token_stream)
-            .collect();
+        let doc: TokenStream = attrs.iter().map(ToTokens::to_token_stream).collect();
 
         tokens.extend(quote! {
             #vis const #bits_ident: usize = #bits;
@@ -491,16 +523,7 @@ impl ToTokens for Member {
         }
 
         if !into.is_empty() {
-            let (class, _) = type_info(ty);
-            // generate static strings for the error messages (due to const)
-            let bounds = if class == TypeClass::SInt {
-                let min = -((u128::MAX >> (128 - (bits - 1))) as i128) - 1;
-                let max = u128::MAX >> (128 - (bits - 1));
-                format!("[{}, {}]", min, max)
-            } else {
-                format!("[0, {}]", u128::MAX >> (128 - bits))
-            };
-            let bounds_error = format!("value out of bounds {bounds}");
+            let bounds_error = bounds_error(ty, *bits);
 
             tokens.extend(quote! {
                 #doc
@@ -521,6 +544,7 @@ impl ToTokens for Member {
 
                 #doc
                 #[doc = #location]
+                #[cfg_attr(debug_assertions, track_caller)]
                 #vis const fn #set_ident(&mut self, value: #ty) {
                     if let Err(_) = self.#set_ident_checked(value) {
                         panic!(#bounds_error)
@@ -530,11 +554,14 @@ impl ToTokens for Member {
                 #[doc = #location]
                 #vis const fn #set_ident_checked(&mut self, value: #ty) -> core::result::Result<(), ()> {
                     let this = value;
-                    let value: #base_ty = #into;
+                    // check the bounds before narrowing to the bitfield type,
+                    // otherwise wider field types would be silently truncated
+                    let value = (#into) as u128;
                     let mask = #base_ty::MAX >> (#base_ty::BITS - Self::#bits_ident as u32);
-                    if value > mask {
+                    if value > mask as u128 {
                         return Err(());
                     }
+                    let value = value as #base_ty;
                     let bits = #repr_into(self.0) & !(mask << Self::#offset_ident) | (value & mask) << Self::#offset_ident;
                     self.0 = #repr_from(bits);
                     Ok(())
@@ -542,6 +569,20 @@ impl ToTokens for Member {
             });
         }
     }
+}
+
+/// Generates a static error message for out of bounds values (static due to const).
+fn bounds_error(ty: &syn::Type, bits: usize) -> String {
+    let (class, _) = type_info(ty);
+    let bounds = if class == TypeClass::SInt {
+        // arithmetic shift, also valid for `bits == 1` and `bits == 128`
+        let min = i128::MIN >> (128 - bits);
+        let max = -(min + 1);
+        format!("[{min}, {max}]")
+    } else {
+        format!("[0, {}]", u128::MAX >> (128 - bits))
+    };
+    format!("value out of bounds {bounds}")
 }
 
 /// Distinguish between different types for code generation.
@@ -594,7 +635,7 @@ fn parse_field(
             bits: ty_bits,
             ty: ty.clone(),
             default: quote!(false),
-            into: quote!(this as _),
+            into: quote!(this),
             from: quote!(this != 0),
             access,
         },
@@ -610,7 +651,7 @@ fn parse_field(
             bits: ty_bits,
             ty: ty.clone(),
             default: quote!(0),
-            into: quote!(this as _),
+            into: quote!(this),
             from: quote!(this as _),
             access,
         },
@@ -618,7 +659,7 @@ fn parse_field(
             bits: ty_bits,
             ty: ty.clone(),
             default: quote!(),
-            into: quote!(<#ty>::into_bits(this) as _),
+            into: quote!(<#ty>::into_bits(this)),
             from: quote!(<#ty>::from_bits(this as _)),
             access,
         },
@@ -650,7 +691,7 @@ fn parse_field(
         // bit size
         if let Some(bits) = bits {
             if bits == 0 {
-                return Err(s_err(span, "bits cannot bit 0"));
+                return Err(s_err(span, "bits cannot be 0"));
             }
             if ty_bits != 0 && bits > ty_bits {
                 return Err(s_err(span, "overflowing field type"));
@@ -674,7 +715,7 @@ fn parse_field(
             if ret.access == Access::None {
                 return Err(s_err(into.span(), "'into' is not supported on padding"));
             }
-            ret.into = quote!(#into(this) as _);
+            ret.into = quote!(#into(this));
         }
         if let Some(from) = from {
             if ret.access == Access::None {
@@ -698,14 +739,17 @@ fn parse_field(
     if !ignore && ret.access != Access::None && class == TypeClass::SInt {
         let bits = ret.bits as u32;
         if ret.into.is_empty() {
-            // Bounds check and remove leading ones from negative values
+            // Bounds check and remove leading ones from negative values.
+            // Out of bounds values are mapped to `u128::MAX`, which is rejected
+            // by the mask check (`bits` < 128 if the range check can fail).
             ret.into = quote! {{
                 let m = #ty::MIN >> (#ty::BITS - #bits);
-                if !(m <= this && this <= -(m + 1)) {
-                    return Err(())
+                if m <= this && this <= -(m + 1) {
+                    let mask = #base_ty::MAX >> (#base_ty::BITS - #bits);
+                    (this as #base_ty & mask) as u128
+                } else {
+                    u128::MAX
                 }
-                let mask = #base_ty::MAX >> (#base_ty::BITS - #bits);
-                (this as #base_ty & mask)
             }};
         }
         if ret.from.is_empty() {
@@ -797,6 +841,11 @@ mod test {
         assert!(params.order == Order::Msb && matches!(params.debug, Enable::No));
 
         assert!(syn::parse2::<Params>(quote!(u32,,)).is_err());
+
+        // architecture dependent sizes and signed types are not supported
+        for ty in [quote!(usize), quote!(isize), quote!(i32), quote!(bool)] {
+            assert!(syn::parse2::<Params>(ty).is_err());
+        }
     }
 
     #[test]
@@ -860,6 +909,38 @@ mod test {
         assert_eq!(attr.access, Some(Access::WriteOnly));
 
         assert!(syn::parse2::<BitsAttr>(quote!(8,,)).is_err());
+
+        // unknown arguments
+        assert!(syn::parse2::<BitsAttr>(quote!(8, defualt = 1)).is_err());
+        assert!(syn::parse2::<BitsAttr>(quote!(unknown = 1)).is_err());
+    }
+
+    #[test]
+    fn overflowing_fields() {
+        // must report an error instead of panicking (underflow in msb offset)
+        for order in [quote!(Lsb), quote!(Msb)] {
+            let args = quote!(u8, order = #order);
+            let input = quote!(
+                struct S {
+                    #[bits(6)]
+                    a: u8,
+                    #[bits(4)]
+                    b: u8,
+                }
+            );
+            assert!(crate::bitfield_inner(args, input).is_err());
+
+            let args = quote!(u8, order = #order);
+            let input = quote!(
+                struct S {
+                    #[bits(6)]
+                    a: u8,
+                    #[bits(4)]
+                    __: u8,
+                }
+            );
+            assert!(crate::bitfield_inner(args, input).is_err());
+        }
     }
 
     #[test]

@@ -1,8 +1,9 @@
 use super::Member;
 use proc_macro2::TokenStream;
 use quote::quote;
+use syn::ext::IdentExt;
 
-/// Implements the `core::clone::Clone` trait for the given bitfield struct.
+/// Implements the `Debug` trait for the given bitfield struct.
 pub fn debug(
     name: &syn::Ident,
     generics: &syn::Generics,
@@ -16,7 +17,9 @@ pub fn debug(
         }
 
         let ident = &inner.ident;
-        Some(quote!(.field(stringify!(#ident), &self.#ident())))
+        // strip the `r#` prefix of raw identifiers
+        let name = ident.unraw().to_string();
+        Some(quote!(.field(#name, &self.#ident())))
     });
 
     let attr = cfg.map(|cfg| quote!(#[cfg(#cfg)]));
@@ -34,7 +37,7 @@ pub fn debug(
     }
 }
 
-/// Implements the `core::fmt::Display` trait for the given bitfield struct.
+/// Implements the `defmt::Format` trait for the given bitfield struct.
 pub fn defmt(
     name: &syn::Ident,
     generics: &syn::Generics,
@@ -62,12 +65,12 @@ pub fn defmt(
             if let Some(ident) = path.get_ident() {
                 if PRIMITIVES.iter().any(|s| ident == s) {
                     // defmt supports this primitive, use special spec
-                    return Some(format!("{}: {{={ident}}}", inner.ident));
+                    return Some(format!("{}: {{={ident}}}", inner.ident.unraw()));
                 }
             }
         }
 
-        Some(format!("{}: {{:?}}", inner.ident))
+        Some(format!("{}: {{:?}}", inner.ident.unraw()))
     });
 
     // find the corresponding format argument for each field
@@ -85,7 +88,7 @@ pub fn defmt(
     // four braces, two to escape *this* format, times two to escape
     // the defmt::write! call below.
     let format_string = format!(
-        "{name} {{{{ {} }}}} ",
+        "{name} {{{{ {} }}}}",
         formats.collect::<Vec<_>>().join(", ")
     );
 
@@ -159,7 +162,7 @@ pub fn binwrite(
                 endian: binrw::Endian,
                 args: Self::Args<'_>,
             ) -> binrw::BinResult<()> {
-                let raw = self.into_bits();
+                let raw = self.0;
 
                 let bytes = match endian {
                     binrw::Endian::Big => raw.to_be_bytes(),
@@ -203,7 +206,7 @@ pub fn binread(
                     binrw::Endian::Little => <#repr>::from_le_bytes(buf),
                 };
 
-                Ok(Self::from_bits(raw))
+                Ok(Self(raw))
             }
         }
     }
