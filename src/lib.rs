@@ -22,10 +22,12 @@ mod traits;
 /// for disabling the `Debug` trait generation (`#[bitfield(u64, debug = false)]`).
 ///
 /// Parameters of the `bitfield` attribute:
-/// - the bitfield integer type (required)
-/// - `repr` specifies the bitfield's representation in memory
-/// - `from` to specify a conversion function from repr to the bitfield's integer type
-/// - `into` to specify a conversion function from the bitfield's integer type to repr
+/// - the bitfield integer type `T` (required)
+/// - `repr` specifies the bitfield's representation `R` in memory
+/// - `from` to specify a conversion function from the bitfield's integer type to repr
+///   (`const fn(T) -> R`)
+/// - `into` to specify a conversion function from repr to the bitfield's integer type
+///   (`const fn(R) -> T`)
 /// - `new` to disable the `new` function generation
 /// - `binread` to enable the `BinRead` trait generation
 /// - `binwrite` to enable the `BinWrite` trait generation
@@ -42,12 +44,14 @@ mod traits;
 /// > (`#[bitfield(u8, debug = false)]`) or cfg attributes
 /// > (`#[bitfield(u8, debug = cfg(test))]`) to enable/disable them.
 ///
-/// Parameters of the `bits` attribute (for fields):
+/// Parameters of the `bits` attribute (for a field of type `F`):
 /// - the number of bits
 /// - `access` to specify the access mode (RW, RO, WO, None)
 /// - `default` to set a default value
 /// - `into` to specify a conversion function from the field type to the bitfield type
+///   (`const fn(F) -> I`, where `I` is any integer type)
 /// - `from` to specify a conversion function from the bitfield type to the field type
+///   (`const fn(I) -> F`, where `I` is any integer type)
 #[proc_macro_attribute]
 pub fn bitfield(args: pc::TokenStream, input: pc::TokenStream) -> pc::TokenStream {
     match bitfield_inner(args.into(), input.into()) {

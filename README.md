@@ -212,6 +212,17 @@ The conversion and default values can be specified with the following `#[bits]` 
 - `into`: Function converting from the custom type into raw bits, defaults to `<ty>::into_bits`
 - `default`: Custom expression, defaults to calling `<ty>::from_bits(0)`
 
+The conversion functions have to be `const fn`s, as they are used in the generated `const` accessors.
+For a field of type `F`, the expected signatures are:
+
+```rust,ignore
+const fn from(bits: I) -> F;
+const fn into(value: F) -> I;
+```
+
+`I` can be any primitive integer type (usually the one matching the field's bit width).
+The macro casts the raw bits to `I` with `as` before calling `from`, and casts the result of `into` back to the bitfield's integer type.
+
 
 ```rust
 use bitfield_struct::{bitfield, bitenum};
@@ -327,8 +338,16 @@ This can be an endian-defining type like in the following examples (from [`endia
 
 The representation and its conversion functions can be specified with the following `#[bitfield]` parameters:
 - `repr` specifies the bitfield's representation in memory
-- `from` to specify a conversion function from repr to the bitfield's integer type
-- `into` to specify a conversion function from the bitfield's integer type to repr
+- `from` to specify a conversion function from the bitfield's integer type to repr
+- `into` to specify a conversion function from repr to the bitfield's integer type
+
+Both conversion functions have to be `const fn`s, as they are used in the generated `const` accessors.
+For `#[bitfield(T, repr = R, from = from, into = into)]`, the expected signatures are:
+
+```rust,ignore
+const fn from(value: T) -> R;
+const fn into(value: R) -> T;
+```
 
 [`endian-num`]: https://docs.rs/endian-num
 
